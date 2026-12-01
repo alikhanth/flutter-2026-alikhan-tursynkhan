@@ -11,10 +11,10 @@ import 'api_exception.dart';
 
 class ApiClient {
   ApiClient(
-    this._client,
-    this._store, {
-    this.host = 'jsonplaceholder.typicode.com',
-  });
+      this._store, [
+        http.Client? client,
+        this.host = 'jsonplaceholder.typicode.com',
+      ]) : _client = client ?? http.Client();
 
   final http.Client _client;
   final SecureStore _store;
