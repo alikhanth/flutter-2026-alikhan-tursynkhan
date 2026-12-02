@@ -1,13 +1,15 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-// import '../test/fakes/fake_user_repository.dart';
 import 'core/api/api_client.dart';
+import 'core/env.dart';
 import 'core/storage/secure_store.dart';
 import 'features/auth/auth_model.dart';
 import 'features/auth/login_screen.dart';
 import 'features/settings/settings_model.dart';
+import 'features/users/fake_user_repository.dart';
 import 'features/users/user_repository.dart';
 import 'features/users/users_cache.dart';
 import 'features/users/users_model.dart';
@@ -20,26 +22,34 @@ Future<void> main() async {
   final dark = await prefs.getBool('darkMode') ?? false;
   final city = await prefs.getString('cityFilter');
   final avatarPath = await prefs.getString('avatarPath');
+  final debugHost = kDebugMode ? await prefs.getString('debugApiHost') : null;
+
+  final settingsModel = SettingsModel(
+    prefs,
+    dark: dark,
+    city: city,
+    avatarPath: avatarPath,
+    debugHost: debugHost,
+  );
 
   const secureStore = SecureStore();
   final token = await secureStore.readToken();
 
-  final api = ApiClient(secureStore);
+  final api = ApiClient(
+    secureStore,
+    null,
+    Env.host,
+        () => settingsModel.effectiveHost,
+  );
   final cache = UsersCache();
-  final UserRepository repo = HttpUserRepository(api, cache);
-  // final UserRepository repo = FakeUserRepository();
+  final UserRepository repo = Env.useFakes
+      ? FakeUserRepository()
+      : HttpUserRepository(api, cache);
 
   runApp(
     MultiProvider(
       providers: [
-        ChangeNotifierProvider(
-          create: (_) => SettingsModel(
-            prefs,
-            dark: dark,
-            city: city,
-            avatarPath: avatarPath,
-          ),
-        ),
+        ChangeNotifierProvider.value(value: settingsModel),
         ChangeNotifierProvider(
           create: (_) => AuthModel(secureStore, initialToken: token),
         ),
@@ -61,7 +71,7 @@ class App extends StatelessWidget {
     final signedIn = context.watch<AuthModel>().signedIn;
 
     return MaterialApp(
-      title: 'Users API',
+      title: 'Users',
       themeMode: dark ? ThemeMode.dark : ThemeMode.light,
       theme: ThemeData(
         colorSchemeSeed: Colors.teal,

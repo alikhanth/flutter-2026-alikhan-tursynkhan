@@ -1,11 +1,11 @@
+
 import 'dart:async';
 import 'dart:convert';
-import 'dart:developer';
 import 'dart:io';
 
-import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
+import '../env.dart';
 import '../storage/secure_store.dart';
 import 'api_exception.dart';
 
@@ -13,63 +13,49 @@ class ApiClient {
   ApiClient(
       this._store, [
         http.Client? client,
-        this.host = 'jsonplaceholder.typicode.com',
+        this.host = Env.host,
+        this.hostOverride,
       ]) : _client = client ?? http.Client();
 
   final http.Client _client;
   final SecureStore _store;
   final String host;
+  final String? Function()? hostOverride;
 
-  Future<Map<String, String>> _headers([Map<String, String>? extra]) async {
+  String get _activeHost => hostOverride?.call() ?? host;
+
+  Uri _uri(String path) {
+    final currentHost = _activeHost;
+
+    if (currentHost.startsWith('localhost') ||
+        currentHost.startsWith('127.0.0.1') ||
+        currentHost.startsWith('10.0.2.2')) {
+      return Uri.http(currentHost, path);
+    }
+
+    return Uri.https(currentHost, path);
+  }
+
+  Future<Map<String, String>> _headers([
+    Map<String, String>? extra,
+  ]) async {
+    final token = await _store.readToken();
+
     return {
       'Accept': 'application/json',
-      if (await _store.readToken() case final t?) 'Authorization': 'Bearer $t',
+      if (token != null && token.isNotEmpty)
+        'Authorization': 'Bearer $token',
       ...?extra,
     };
   }
 
-  Future<dynamic> get(
-    String path, {
-    Map<String, String>? queryParameters,
-  }) async {
-    final uri = Uri.https(host, path, queryParameters);
-    final headers = await _headers();
-
-    final response = await _send(() => _client.get(uri, headers: headers));
-
-    _check(response);
-    return _decode(response);
-  }
-
-  Future<dynamic> post(
-    String path, {
-    required Map<String, dynamic> body,
-    int expectedStatus = 201,
-  }) async {
-    final uri = Uri.https(host, path);
-    final headers = await _headers({'Content-Type': 'application/json'});
-
-    final response = await _send(
-      () => _client.post(uri, headers: headers, body: jsonEncode(body)),
-    );
-
-    _check(response, expectedStatus: expectedStatus);
-    return _decode(response);
-  }
-
-  Future<http.Response> _send(Future<http.Response> Function() call) async {
+  Future<dynamic> get(String path) async {
     try {
-      final response = await call().timeout(const Duration(seconds: 10));
+      final response = await _client
+          .get(_uri(path), headers: await _headers())
+          .timeout(const Duration(seconds: 10));
 
-      if (kDebugMode) {
-        log(
-          '${response.request?.method} '
-          '${response.request?.url} -> ${response.statusCode}',
-          name: 'api',
-        );
-      }
-
-      return response;
+      return _decode(response);
     } on SocketException {
       throw const NoConnectionException();
     } on TimeoutException {
@@ -79,35 +65,49 @@ class ApiClient {
     }
   }
 
-  void _check(http.Response r, {int? expectedStatus}) {
-    if (r.statusCode == 401) {
-      throw const UnauthorizedException();
-    }
+  Future<dynamic> post(String path, {Object? body}) async {
+    try {
+      final response = await _client
+          .post(
+        _uri(path),
+        headers: await _headers({
+          'Content-Type': 'application/json',
+        }),
+        body: body == null ? null : jsonEncode(body),
+      )
+          .timeout(const Duration(seconds: 10));
 
-    if (r.statusCode == 404) {
-      throw const NotFoundException();
-    }
-
-    if (r.statusCode >= 500) {
-      throw ServerException(r.statusCode);
-    }
-
-    if (expectedStatus != null && r.statusCode != expectedStatus) {
-      throw BadResponseException(
-        'Expected HTTP $expectedStatus, got ${r.statusCode}',
-      );
-    }
-
-    if (r.statusCode >= 400) {
-      throw BadResponseException('HTTP ${r.statusCode}');
+      return _decode(response);
+    } on SocketException {
+      throw const NoConnectionException();
+    } on TimeoutException {
+      throw const NoConnectionException();
+    } on http.ClientException {
+      throw const NoConnectionException();
     }
   }
 
-  dynamic _decode(http.Response r) {
-    try {
-      return jsonDecode(r.body);
-    } on FormatException catch (e) {
-      throw BadResponseException('Malformed JSON: ${e.message}');
+  dynamic _decode(http.Response response) {
+    final code = response.statusCode;
+
+    if (code >= 200 && code < 300) {
+      if (response.body.isEmpty) return null;
+
+      try {
+        return jsonDecode(response.body);
+      } on FormatException {
+        throw const BadResponseException();
+      }
     }
+
+    if (code == 404) {
+      throw const NotFoundException();
+    }
+
+    if (code >= 500) {
+      throw ServerException(code);
+    }
+
+    throw const BadResponseException();
   }
 }
